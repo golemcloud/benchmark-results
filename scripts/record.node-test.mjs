@@ -84,6 +84,70 @@ test('a complete writer record is accepted and optional fields pass through', ()
     assert.deepEqual(storedRun(validateIncomingCollection({ runs: [run] })).detail, run);
 });
 
+test('non-measurements retain their reasons without numeric samples', () => {
+    const run = liveRun();
+    const result = run.results[0].results[0];
+    delete result.duration_results;
+    for (const iteration of result.iteration_results) {
+        iteration.duration_samples = {};
+        iteration.non_measurements = { invocation: { status: 'n/a', reason: 'no HTTP mount' } };
+    }
+    assert.equal(validateRecord(run), run);
+    result.iteration_results[1].non_measurements.invocation = {
+        status: 'invalid',
+        reason: 'wrong result',
+    };
+    assert.throws(() => validateRecord(run), /requires failure evidence/);
+    result.iteration_results[1].failures.invocation = ['wrong result'];
+    assert.equal(validateRecord(run), run);
+    const stored = storedRun(run);
+    assert.deepEqual(stored.history.results[0].results[0].duration_results, {});
+    assert.deepEqual(
+        stored.history.results[0].results[0].non_measurements,
+        result.iteration_results.map((iteration) => ({
+            index: iteration.index,
+            results: iteration.non_measurements,
+        }))
+    );
+    result.duration_results = {
+        invocation: { avg: 0, min: 0, max: 0, median: 0, p90: 0, p95: 0, p99: 0 },
+    };
+    assert.throws(() => validateRecord(run), /cannot have a numeric summary/);
+    delete result.duration_results;
+    result.iteration_results[0].duration_samples.invocation = [0];
+    assert.throws(() => validateRecord(run), /cannot contain numeric samples/);
+    result.iteration_results[0].duration_samples = {};
+    result.iteration_results[0].non_measurements.invocation.reason = ' ';
+    assert.throws(() => validateRecord(run), /non-empty string/);
+});
+
+test('SDK rotation uses UTC epoch days and rejects changed selections', () => {
+    const run = liveRun();
+    const rotation = ['effect', 'scala', 'moonbit', 'go'];
+    for (const date of ['2024-01-31', '2024-02-01', '2024-02-28', '2024-02-29', '2024-03-01']) {
+        const days = Date.parse(`${date}T00:00:00Z`) / 86400000;
+        run.sdk_selection = {
+            date,
+            full_matrix: false,
+            rotation,
+            selected: ['rust', 'typescript', rotation[days % 4]],
+        };
+        assert.equal(validateRecord(run), run);
+        run.sdk_selection.selected = ['rust', 'typescript'];
+        assert.throws(() => validateRecord(run), /invalid SDK selection/);
+    }
+    run.sdk_selection = {
+        date: '2024-02-29',
+        full_matrix: true,
+        rotation,
+        selected: ['rust', 'typescript', ...rotation],
+    };
+    assert.equal(validateRecord(run), run);
+    assert.deepEqual(storedRun(run).history.sdk_selection, run.sdk_selection);
+    run.sdk_selection.date = '2025-02-29';
+    assert.throws(() => validateRecord(run), /UTC date/);
+});
+
 test('records missing or contradicting required identity are rejected', () => {
     const mutations = {
         'schema_version must be 2': (run) => {

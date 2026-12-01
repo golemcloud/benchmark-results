@@ -42,6 +42,7 @@ function historyRun(run, file) {
         timestamp: run.timestamp,
         runner: run.runner,
         ...(run.source === undefined ? {} : { source: run.source }),
+        ...(run.sdk_selection === undefined ? {} : { sdk_selection: run.sdk_selection }),
         schema_version: run.schema_version,
         harness_version: run.harness_version,
         file,
@@ -56,6 +57,21 @@ function historyRun(run, file) {
                         .filter(([, summary]) => Number.isFinite(summary.median))
                         .map(([measurement, summary]) => [measurement, summary.median])
                 ),
+                ...(result.iteration_results?.some(
+                    (iteration) => Object.keys(iteration.non_measurements ?? {}).length > 0
+                )
+                    ? {
+                          non_measurements: result.iteration_results
+                              .filter(
+                                  (iteration) =>
+                                      Object.keys(iteration.non_measurements ?? {}).length > 0
+                              )
+                              .map((iteration) => ({
+                                  index: iteration.index,
+                                  results: iteration.non_measurements,
+                              })),
+                      }
+                    : {}),
             })),
         })),
     };
@@ -131,7 +147,9 @@ function main() {
     const validateOnly = args[0] === '--validate-only';
     const [inputPath, indexPath] = validateOnly ? args.slice(1) : args;
     if (!inputPath || (validateOnly ? args.length !== 2 : args.length > 2)) {
-        throw new Error('usage: npm run append-results -- [--validate-only] <run.json> [index.json]');
+        throw new Error(
+            'usage: npm run append-results -- [--validate-only] <run.json> [index.json]'
+        );
     }
     if (validateOnly) {
         const run = validateIncomingCollection(JSON.parse(fs.readFileSync(inputPath, 'utf8')));

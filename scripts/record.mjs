@@ -78,7 +78,42 @@ function validateIterations(result, iterations, name) {
                 }
             }
         }
+        for (const [key, status] of Object.entries(
+            requireObject(iteration.non_measurements ?? {}, `${iterationName}.non_measurements`)
+        )) {
+            requireObject(status, `${iterationName}.non_measurements.${key}`);
+            if (!['n/a', 'invalid'].includes(status.status)) {
+                fail(iterationName, 'unknown non-measurement status');
+            }
+            requireString(status.reason?.trim(), `${iterationName}.non_measurements.${key}.reason`);
+            if (key in iteration.duration_samples || key in iteration.count_samples) {
+                fail(iterationName, 'non-measurement cannot contain numeric samples');
+            }
+            if (status.status === 'invalid' && !iteration.failures[key]?.length) {
+                fail(iterationName, 'invalid measurement requires failure evidence');
+            }
+        }
     });
+    const unavailableKeys = new Set(
+        result.iteration_results.flatMap((iteration) =>
+            Object.keys(iteration.non_measurements ?? {})
+        )
+    );
+    for (const key of unavailableKeys) {
+        for (const [summaryField, sampleField] of [
+            ['duration_results', 'duration_samples'],
+            ['count_results', 'count_samples'],
+        ]) {
+            if (
+                key in (result[summaryField] ?? {}) &&
+                !result.iteration_results.some(
+                    (iteration) => (iteration[sampleField][key]?.length ?? 0) > 0
+                )
+            ) {
+                fail(name, `non-measurement ${key} cannot have a numeric summary without samples`);
+            }
+        }
+    }
 }
 
 /** Key-sorted, so configurations compare by content rather than field order. */
@@ -173,7 +208,10 @@ function validateEntry(run, entry, entryName) {
         if (
             Object.keys(durations).length === 0 &&
             Object.keys(counts).length === 0 &&
-            failureCount === 0
+            failureCount === 0 &&
+            !result.iteration_results?.some(
+                (iteration) => Object.keys(iteration.non_measurements ?? {}).length > 0
+            )
         ) {
             fail(resultName, 'must contain measurements or recorded failures');
         }
@@ -184,6 +222,31 @@ function validateEntry(run, entry, entryName) {
 export function validateRecord(run, name = 'run') {
     requireObject(run, name);
     if (run.schema_version !== 2) fail(`${name}.schema_version`, 'must be 2');
+    if (run.sdk_selection !== undefined) {
+        const selection = requireObject(run.sdk_selection, `${name}.sdk_selection`);
+        const rotation = ['effect', 'scala', 'moonbit', 'go'];
+        requireString(selection.date, `${name}.sdk_selection.date`);
+        const date = Date.parse(`${selection.date}T00:00:00Z`);
+        if (
+            !Number.isFinite(date) ||
+            new Date(date).toISOString().slice(0, 10) !== selection.date
+        ) {
+            fail(name, 'SDK selection requires a UTC date');
+        }
+        if (typeof selection.full_matrix !== 'boolean')
+            fail(name, 'SDK selection requires full_matrix');
+        const position =
+            (((date / 86400000) % rotation.length) + rotation.length) % rotation.length;
+        const expected = selection.full_matrix
+            ? ['rust', 'typescript', ...rotation]
+            : ['rust', 'typescript', rotation[position]];
+        if (
+            JSON.stringify(selection.rotation) !== JSON.stringify(rotation) ||
+            JSON.stringify(selection.selected) !== JSON.stringify(expected)
+        ) {
+            fail(name, 'invalid SDK selection or rotation');
+        }
+    }
     requireCount(run.harness_version, `${name}.harness_version`);
     requireString(run.suite, `${name}.suite`);
     requireString(run.environment, `${name}.environment`);

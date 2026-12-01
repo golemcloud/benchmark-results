@@ -9,6 +9,16 @@ export interface BenchmarkRunMetadata {
     timestamp: string;
     runner?: BenchmarkRunner;
     source?: BenchmarkSource;
+    sdk_selection?: SdkSelection;
+}
+
+export type Sdk = 'rust' | 'typescript' | 'effect' | 'scala' | 'moonbit' | 'go';
+
+export interface SdkSelection {
+    date: string;
+    full_matrix: boolean;
+    selected: Sdk[];
+    rotation: Sdk[];
 }
 
 export interface BenchmarkSuiteResult extends BenchmarkRunMetadata {
@@ -37,6 +47,7 @@ export interface BenchmarkHistoryResult {
 export interface BenchmarkHistoryRunResult {
     run_config: RunConfig;
     duration_results: Record<string, number>;
+    non_measurements?: { index: number; results: Record<string, NonMeasurement> }[];
 }
 
 export interface BenchmarkRunner {
@@ -79,9 +90,24 @@ export interface RunConfig {
 
 export interface BenchmarkRunResult {
     run_config: RunConfig;
+    iteration_results?: IterationResult[];
     duration_results?: Record<string, DurationResult>;
     count_results?: Record<string, CountResult>;
     failures?: Record<string, FailureResult>;
+}
+
+export interface NonMeasurement {
+    status: 'n/a' | 'invalid';
+    reason: string;
+}
+
+export interface IterationResult {
+    index: number;
+    skipped?: string;
+    duration_samples: Record<string, number[]>;
+    count_samples: Record<string, number[]>;
+    failures: Record<string, string[]>;
+    non_measurements?: Record<string, NonMeasurement>;
 }
 
 export interface FailureResult {
