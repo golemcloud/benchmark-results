@@ -25,7 +25,8 @@ function collectMeasurements(run) {
     const measurements = new Map();
     for (const benchmark of run.results) {
         for (const result of benchmark.results) {
-            for (const [measurement, summary] of Object.entries(result.duration_results)) {
+            if (result.invalid_reasons?.length) continue;
+            for (const [measurement, summary] of Object.entries(result.duration_results ?? {})) {
                 measurements.set(measurementKey(benchmark, result, measurement), {
                     series: measurementKey(benchmark, result, measurement),
                     seriesKey: benchmark.series_key,
@@ -191,6 +192,7 @@ export function analyzeRegressions(
                 started: source(run),
                 lastAlerted: source(run),
                 alertedBenchmarks: new Set(candidates.map((item) => item.benchmark)),
+                alertedSeries: new Set(candidates.map((item) => item.series)),
                 alertedWorst: candidates[0].changeRatio,
                 stableRuns: [{ run, measurements }],
                 quietRuns: 0,
@@ -205,7 +207,10 @@ export function analyzeRegressions(
             const newBenchmark = passesConfirmation(newBenchmarkCandidates);
             const worst = candidates[0]?.changeRatio ?? 0;
             const update = candidates.length > 0 && (newBenchmark || worst >= episode.alertedWorst * 1.25);
+            const observedAffectedSeries = [...episode.alertedSeries].every((key) => measurements.has(key));
             const stableAtRegressedLevel =
+                observedAffectedSeries &&
+                [...episode.alertedSeries].every((key) => previousMeasurements?.has(key)) &&
                 candidates.length > 0 &&
                 previousMeasurements &&
                 stableTransition(previousMeasurements, measurements);
@@ -214,6 +219,7 @@ export function analyzeRegressions(
                 shouldAlert = true;
                 episode.lastAlerted = source(run);
                 candidates.forEach((item) => episode.alertedBenchmarks.add(item.benchmark));
+                candidates.forEach((item) => episode.alertedSeries.add(item.series));
                 episode.alertedWorst = Math.max(episode.alertedWorst, worst);
                 episode.stableRuns = stableAtRegressedLevel
                     ? episode.stableRuns.concat({ run, measurements })
@@ -226,7 +232,7 @@ export function analyzeRegressions(
                     episode.stableRuns = candidates.length > 0 ? [{ run, measurements }] : [];
                 }
             }
-            episode.quietRuns = candidates.length === 0 ? episode.quietRuns + 1 : 0;
+            episode.quietRuns = observedAffectedSeries && candidates.length === 0 ? episode.quietRuns + 1 : 0;
             if (episode.quietRuns >= 2) {
                 priorEpisode = { ...episodeSummary(episode), closed: source(run), resolution: 'recovered' };
                 episode = undefined;

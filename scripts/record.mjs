@@ -52,6 +52,22 @@ function validateSummaries(summaries, name, fields) {
     }
 }
 
+function validateInvalidReasons(reasons, name) {
+    if (reasons === undefined) return;
+    if (!Array.isArray(reasons)) fail(name, 'must be an array');
+    for (const reason of reasons) {
+        requireObject(reason, name);
+        if (reason.kind === 'cap') {
+            requireString(reason.cap, `${name}.cap`);
+        } else if (reason.kind === 'authentication') {
+            requireString(reason.route, `${name}.route`);
+            if (![401, 403].includes(reason.status)) fail(`${name}.status`, 'must be 401 or 403');
+        } else {
+            fail(`${name}.kind`, 'must be cap or authentication');
+        }
+    }
+}
+
 function validateIterations(result, iterations, name) {
     if (!Array.isArray(result.iteration_results))
         fail(`${name}.iteration_results`, 'must be an array');
@@ -61,6 +77,13 @@ function validateIterations(result, iterations, name) {
     result.iteration_results.forEach((iteration, index) => {
         const iterationName = `${name}.iteration_results[${index}]`;
         requireObject(iteration, iterationName);
+        validateInvalidReasons(iteration.invalid_reasons, `${iterationName}.invalid_reasons`);
+        if (iteration.invalid_reasons?.some((reason) =>
+            !result.invalid_reasons?.some((aggregate) => aggregate.kind === reason.kind &&
+                (reason.kind === 'cap' ? aggregate.cap === reason.cap :
+                    aggregate.route === reason.route && aggregate.status === reason.status)))) {
+            fail(`${name}.invalid_reasons`, 'must include every iteration invalid reason');
+        }
         if (iteration.index !== index) fail(`${iterationName}.index`, `must be ${index}`);
         if (iteration.skipped !== undefined) {
             requireString(iteration.skipped, `${iterationName}.skipped`);
@@ -181,6 +204,7 @@ function validateEntry(run, entry, entryName) {
         const resultName = `${entryName}.results[${resultIndex}]`;
         const result = requireObject(resultValue, resultName);
         requireObject(result.run_config, `${resultName}.run_config`);
+        validateInvalidReasons(result.invalid_reasons, `${resultName}.invalid_reasons`);
         if (!converted) validateIterations(result, entry.iterations, resultName);
         const durations = result.duration_results ?? {};
         const counts = result.count_results ?? {};
@@ -209,11 +233,12 @@ function validateEntry(run, entry, entryName) {
             Object.keys(durations).length === 0 &&
             Object.keys(counts).length === 0 &&
             failureCount === 0 &&
+            !result.invalid_reasons?.length &&
             !result.iteration_results?.some(
                 (iteration) => Object.keys(iteration.non_measurements ?? {}).length > 0
             )
         ) {
-            fail(resultName, 'must contain measurements or recorded failures');
+            fail(resultName, 'must contain measurements or recorded failures or invalid reasons');
         }
     });
 }

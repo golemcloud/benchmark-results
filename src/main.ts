@@ -11,6 +11,7 @@ import {
     BenchmarkSuiteResult,
     BenchmarkResult,
     BenchmarkRunResult,
+    isInvalidResult,
     type Metric,
 } from './types';
 import {
@@ -109,7 +110,7 @@ function renderTable(
 
     const tbody = document.createElement('tbody');
     results
-        .filter((r) => r.duration_results?.[key])
+        .filter((r) => !isInvalidResult(r) && r.duration_results?.[key])
         .forEach((runResult) => {
             const tr = document.createElement('tr');
             const config = runResult.run_config;
@@ -144,6 +145,18 @@ function renderBenchmark(benchmark: BenchmarkResult): HTMLElement {
     const h3 = document.createElement('h3');
     h3.textContent = benchmark.name;
     section.appendChild(h3);
+
+    for (const result of benchmark.results.filter(isInvalidResult)) {
+        const warning = document.createElement('p');
+        warning.setAttribute('role', 'status');
+        const reasons = result.invalid_reasons!.map((reason) =>
+            reason.kind === 'cap'
+                ? `cap exhausted: ${reason.cap}`
+                : `authentication refused for ${reason.route} (HTTP ${reason.status})`
+        );
+        warning.textContent = `INVALID (size ${result.run_config.size}, length ${result.run_config.length}, cluster ${result.run_config.clusterSize}): ${reasons.join('; ')}. Excluded from performance tables and charts.`;
+        section.appendChild(warning);
+    }
 
     const failures = benchmark.results.reduce(
         (sum, result) =>
@@ -222,7 +235,9 @@ function renderBenchmark(benchmark: BenchmarkResult): HTMLElement {
     });
 
     allKeys.forEach((key) => {
-        const hasData = benchmark.results.some((r) => r.duration_results?.[key]);
+        const hasData = benchmark.results.some(
+            (r) => !isInvalidResult(r) && r.duration_results?.[key]
+        );
         if (!hasData) return;
 
         const h4 = document.createElement('h4');
@@ -457,7 +472,11 @@ function getHistoricalChartData(benchmarkName: string) {
                 run.results
                     .filter((entry) => entry.name === benchmarkName)
                     .flatMap((entry) => entry.results)
-                    .filter((result) => configIdentity(result.run_config) === selectedConfig)
+                    .filter(
+                        (result) =>
+                            !isInvalidResult(result) &&
+                            configIdentity(result.run_config) === selectedConfig
+                    )
                     .flatMap((result) => Object.keys(result.duration_results ?? {}))
             )
         ),
@@ -487,7 +506,11 @@ function getHistoricalChartData(benchmarkName: string) {
                     const result = bench.results.find(
                         (r) => configIdentity(r.run_config) === selectedConfig
                     );
-                    if (!result || result.duration_results?.[key] === undefined) {
+                    if (
+                        !result ||
+                        isInvalidResult(result) ||
+                        result.duration_results?.[key] === undefined
+                    ) {
                         return null;
                     } else {
                         const timestamp = new Date(run.timestamp).getTime();
@@ -533,7 +556,9 @@ function getChartData(benchmarkName: string, metric: Metric) {
     let colorIndex = 0;
 
     allKeys.forEach((key) => {
-        const hasData = benchmark.results.some((r) => r.duration_results?.[key]);
+        const hasData = benchmark.results.some(
+            (r) => !isInvalidResult(r) && r.duration_results?.[key]
+        );
         if (!hasData) return;
 
         // Group by clusterSize and length for this key
@@ -546,7 +571,7 @@ function getChartData(benchmarkName: string, metric: Metric) {
             }
         > = {};
         benchmark.results
-            .filter((r) => r.duration_results?.[key])
+            .filter((r) => !isInvalidResult(r) && r.duration_results?.[key])
             .forEach((r) => {
                 const groupKey = `${r.run_config.clusterSize}-${r.run_config.length}`;
                 if (!groups[groupKey]) {

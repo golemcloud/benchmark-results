@@ -46,6 +46,7 @@ export interface BenchmarkHistoryResult {
 
 export interface BenchmarkHistoryRunResult {
     run_config: RunConfig;
+    invalid_reasons?: InvalidReason[];
     duration_results: Record<string, number>;
     non_measurements?: { index: number; results: Record<string, NonMeasurement> }[];
 }
@@ -91,6 +92,7 @@ export interface RunConfig {
 export interface BenchmarkRunResult {
     run_config: RunConfig;
     iteration_results?: IterationResult[];
+    invalid_reasons?: InvalidReason[];
     duration_results?: Record<string, DurationResult>;
     count_results?: Record<string, CountResult>;
     failures?: Record<string, FailureResult>;
@@ -104,10 +106,19 @@ export interface NonMeasurement {
 export interface IterationResult {
     index: number;
     skipped?: string;
+    invalid_reasons?: InvalidReason[];
     duration_samples: Record<string, number[]>;
     count_samples: Record<string, number[]>;
     failures: Record<string, string[]>;
     non_measurements?: Record<string, NonMeasurement>;
+}
+
+export type InvalidReason =
+    | { kind: 'cap'; cap: string }
+    | { kind: 'authentication'; route: string; status: 401 | 403 };
+
+export function isInvalidResult(result: { invalid_reasons?: InvalidReason[] }): boolean {
+    return (result.invalid_reasons?.length ?? 0) > 0;
 }
 
 export interface FailureResult {
