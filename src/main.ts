@@ -174,6 +174,42 @@ function renderBenchmark(benchmark: BenchmarkResult): HTMLElement {
         section.appendChild(warning);
     }
 
+    const unavailable = benchmark.results.flatMap((result) =>
+        (result.iteration_results ?? []).flatMap((iteration) =>
+            Object.entries(iteration.non_measurements ?? {}).map(([key, status]) => ({
+                config: result.run_config,
+                iteration: iteration.index + 1,
+                key,
+                ...status,
+            }))
+        )
+    );
+    if (unavailable.length > 0) {
+        const table = document.createElement('table');
+        const caption = table.createCaption();
+        caption.textContent = 'Non-measurements (not plotted as durations)';
+        const header = table.createTHead().insertRow();
+        for (const label of ['Configuration', 'Iteration', 'Measurement', 'Status', 'Reason']) {
+            const cell = document.createElement('th');
+            cell.textContent = label;
+            header.appendChild(cell);
+        }
+        const body = table.createTBody();
+        for (const result of unavailable) {
+            const row = body.insertRow();
+            for (const value of [
+                JSON.stringify(result.config),
+                result.iteration,
+                result.key,
+                result.status,
+                result.reason,
+            ]) {
+                row.insertCell().textContent = String(value);
+            }
+        }
+        section.appendChild(table);
+    }
+
     if (viewMode === 'historical') {
         const historicalContainer = document.createElement('div');
         historicalContainer.className = 'chart-container';
