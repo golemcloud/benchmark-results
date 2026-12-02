@@ -69,6 +69,17 @@ test('immediate gate requires 20 percent spanning two benchmark names', () => {
     assert.equal(analyze([...history, run(4, { a: [20, 20, 10], b: [10, 10] })]).status, 'candidates-only');
 });
 
+test('invalid results cannot enter either the current comparison or its baseline', () => {
+    const runs = [1, 2, 3].map((day) => run(day, { a: [10], b: [20] }));
+    const invalid = run(4, { a: [1000], b: [20] });
+    invalid.results[0].results[0].invalid_reasons = [{ kind: 'cap', cap: 'monthly memory' }];
+    assert.equal(analyze([...runs, invalid]).candidates.length, 0);
+    const next = analyze([...runs, invalid, run(5, { a: [16], b: [20] })]);
+    assert.equal(next.candidates.length, 1);
+    assert.deepEqual(next.candidates[0].baselineObservations, [10, 10, 10]);
+    assert.equal(next.candidates[0].baselineMedian, 10);
+});
+
 test('confirms exact series on consecutive runs against the frozen baseline', () => {
     const runs = [1, 2, 3].map((day) => run(day, { a: [10, 10, 10, 10, 10] }));
     runs.push(run(4, { a: [14, 14, 10, 10, 10] }), run(5, { a: [15, 15, 10, 10, 10] }));
@@ -98,6 +109,30 @@ test('deduplicates an episode, alerts on a material update, and recovers after t
         'new-regression', 'active-regression', 'regression-update', 'active-regression', 'recovered',
     ]);
     assert.deepEqual([4, 5, 6, 7, 8].map((day) => analyze(runs, day).shouldAlert), [true, false, true, false, false]);
+});
+
+test('invalid or missing affected series cannot recover or stabilize an episode', () => {
+    const runs = [1, 2, 3].map((day) => run(day, { a: [10], b: [20], unaffected: [8] }));
+    runs.push(run(4, { a: [20], b: [40], unaffected: [8] }));
+    for (const day of [5, 6]) {
+        const invalid = run(day, { a: [10], b: [20], unaffected: [8] });
+        invalid.results[0].results[0].invalid_reasons = [{ kind: 'cap', cap: 'monthly compute' }];
+        invalid.results[1].results[0].invalid_reasons = [{ kind: 'authentication', route: '/anonymous', status: 403 }];
+        runs.push(invalid);
+    }
+    assert.equal(analyze(runs).status, 'active-regression');
+    assert.equal(analyze(runs).comparableSeries, 1);
+    runs.push(run(7, { a: [10], unaffected: [8] }));
+    assert.equal(analyze(runs).status, 'active-regression');
+    runs.push(run(8, { a: [10], b: [20], unaffected: [8] }));
+    assert.equal(analyze(runs).status, 'active-regression');
+    runs.push(run(9, { a: [10], b: [20], unaffected: [8] }));
+    assert.equal(analyze(runs).status, 'recovered');
+
+    const partial = runs.slice(0, 4);
+    partial.push(run(5, { a: [21], unaffected: [8] }), run(6, { a: [20], unaffected: [8] }));
+    assert.equal(analyze(partial).status, 'active-regression');
+    assert.equal(analyze(partial).priorEpisode, undefined);
 });
 
 test('automatically rebases after two stable transitions and seeds three runs', () => {

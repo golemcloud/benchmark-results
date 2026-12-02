@@ -51,8 +51,9 @@ function historyRun(run, file) {
             series_key: benchmark.series_key,
             results: benchmark.results.map((result) => ({
                 run_config: result.run_config,
+                ...(result.invalid_reasons?.length ? { invalid_reasons: result.invalid_reasons } : {}),
                 duration_results: Object.fromEntries(
-                    Object.entries(result.duration_results ?? {})
+                    Object.entries(result.invalid_reasons?.length ? {} : result.duration_results ?? {})
                         .filter(([, summary]) => Number.isFinite(summary.median))
                         .map(([measurement, summary]) => [measurement, summary.median])
                 ),

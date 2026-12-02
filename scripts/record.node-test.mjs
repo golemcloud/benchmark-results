@@ -84,6 +84,25 @@ test('a complete writer record is accepted and optional fields pass through', ()
     assert.deepEqual(storedRun(validateIncomingCollection({ runs: [run] })).detail, run);
 });
 
+test('invalid-only records publish reasons but never compact performance samples', () => {
+    const run = liveRun();
+    const result = run.results[0].results[0];
+    const reason = { kind: 'authentication', route: '/anonymous', status: 403 };
+    result.invalid_reasons = [reason];
+    result.iteration_results[1].invalid_reasons = [reason];
+    validateRecord(run);
+    const stored = storedRun(run);
+    assert.deepEqual(stored.detail, run);
+    assert.deepEqual(stored.history.results[0].results[0].duration_results, {});
+    assert.deepEqual(stored.history.results[0].results[0].invalid_reasons, [reason]);
+    delete result.duration_results;
+    assert.equal(validateRecord(run), run);
+    result.invalid_reasons = [];
+    assert.throws(() => validateRecord(run), /must include every iteration invalid reason/);
+    result.invalid_reasons = [{ ...reason, status: 503 }];
+    assert.throws(() => validateRecord(run), /invalid_reasons/);
+});
+
 test('records missing or contradicting required identity are rejected', () => {
     const mutations = {
         'schema_version must be 2': (run) => {
