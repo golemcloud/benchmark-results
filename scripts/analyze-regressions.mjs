@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateHistoryRun } from './record.mjs';
+import { detailVerifier, readState } from './regression-files.mjs';
 
 const DEFAULT_RUNNER = 'amp-orb-a1.xxlarge';
 const DEFAULT_SUITE = 'CI';
@@ -274,6 +275,36 @@ export function analyzeRegressions(
     return result;
 }
 
+/** Report the immutable events of the exact published attempt after PF2 activation. */
+export function analyzePublished(indexPath, indexBytes, index, options) {
+    const state = readState(indexPath, indexBytes);
+    if (!state) return analyzeRegressions(index, options);
+    const { runner = DEFAULT_RUNNER, suite = DEFAULT_SUITE, timestamp } = options;
+    const run = index.runs.filter((entry) => entry.runner.id === runner && entry.suite === suite &&
+        (!timestamp || entry.timestamp === timestamp)).at(-1);
+    if (!run) return { status: timestamp ? 'run-not-found' : 'no-runs', shouldAlert: false, runner, suite, candidates: [] };
+    const outcome = state.runs[run.file];
+    if (!outcome && run.harness_version !== 0) throw new Error(`Missing regression disposition for ${run.file}`);
+    if (outcome) detailVerifier(indexPath)(outcome);
+    const candidates = (outcome?.opened ?? []).map((id) => {
+        const item = state.regressions[id];
+        return {
+            ...item,
+            benchmark: item.entry,
+            measurement: item.metric,
+            changeRatio: item.observation.changeRatio,
+            baselineSources: [{ commitSha: item.referenceSource.commit, timestamp: item.referenceSource.timestamp }],
+        };
+    });
+    const comparableSeries = Object.values(outcome?.cells ?? {}).filter((cell) =>
+        ['accepted', 'regressed', 'inconclusive'].includes(cell.status)).length;
+    return {
+        status: candidates.length ? 'new-regression' : comparableSeries ? 'no-new-regression' : 'insufficient-evidence',
+        shouldAlert: candidates.length > 0,
+        runner, suite, latest: source(run), comparableSeries, candidates, topCandidates: candidates.slice(0, 5),
+    };
+}
+
 function parseArguments(argv) {
     const options = { results: 'public/data/index.json' };
     for (let index = 0; index < argv.length; index++) {
@@ -290,8 +321,8 @@ function parseArguments(argv) {
 
 function main() {
     const options = parseArguments(process.argv.slice(2));
-    const collection = JSON.parse(fs.readFileSync(options.results, 'utf8'));
-    const serialized = `${JSON.stringify(analyzeRegressions(collection, options), null, 2)}\n`;
+    const bytes = fs.readFileSync(options.results);
+    const serialized = `${JSON.stringify(analyzePublished(options.results, bytes, JSON.parse(bytes), options), null, 2)}\n`;
     if (options.output) fs.writeFileSync(options.output, serialized);
     process.stdout.write(serialized);
 }

@@ -2,9 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
-import { analyzeRegressions } from './analyze-regressions.mjs';
-import { storedRun, validateIncomingCollection } from './append-results.mjs';
+import { analyzePublished } from './analyze-regressions.mjs';
+import { verifiedDetail } from './append-results.mjs';
 
 const REPOSITORY = 'golemcloud/golem';
 const SUITE = 'CI';
@@ -28,7 +27,9 @@ export function analyzeCiBenchmarks(checkout, commit, runner, output) {
         );
     }
     const data = path.resolve(checkout, 'public/data');
-    const index = JSON.parse(fs.readFileSync(path.join(data, 'index.json'), 'utf8'));
+    const indexPath = path.join(data, 'index.json');
+    const indexBytes = fs.readFileSync(indexPath);
+    const index = JSON.parse(indexBytes);
     const matching = index.runs.filter(
         (run) =>
             run.source?.repository === REPOSITORY &&
@@ -51,25 +52,8 @@ export function analyzeCiBenchmarks(checkout, commit, runner, output) {
                 'No published CI run for this exact commit; no measurement or publication was started.',
         };
     } else {
-        if (!/^runs\/[0-9a-f]{24}\.json$/.test(selected.file)) {
-            throw new Error('Published run has an invalid detail-file path');
-        }
-        const bytes = fs.readFileSync(path.join(data, selected.file));
-        const run = JSON.parse(bytes);
-        validateIncomingCollection({ runs: [run] });
-        if (
-            run.source.repository !== REPOSITORY ||
-            run.source.commitSha !== commit ||
-            run.runner.id !== runner ||
-            run.suite !== SUITE ||
-            run.timestamp !== selected.timestamp
-        ) {
-            throw new Error('Published detail record does not match the selected CI run');
-        }
-        if (!isDeepStrictEqual(storedRun(run).history, selected)) {
-            throw new Error('Published index measurements do not match the retained detail record');
-        }
-        analysis = analyzeRegressions(index, {
+        const { bytes, run } = verifiedDetail(indexPath, selected);
+        analysis = analyzePublished(indexPath, indexBytes, index, {
             runner,
             suite: SUITE,
             timestamp: selected.timestamp,

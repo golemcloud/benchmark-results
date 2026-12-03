@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { CONVERTED_HARNESS_VERSION, validateHistoryRun, validateRecord } from './record.mjs';
+import { detailVerifier, indexDigest, readState, sourceAncestry, statePath, writeAtomically } from './regression-files.mjs';
+import { newState, recordRun } from './regression-state.mjs';
 
 function requireString(value, name) {
     if (typeof value !== 'string' || value.trim().length === 0) {
@@ -89,28 +92,47 @@ export function serializeIndex(index) {
     return `{"runs":[\n${index.runs.map((run) => JSON.stringify(run)).join(',\n')}\n]}\n`;
 }
 
-function writeAtomically(filePath, content) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const temporaryPath = path.join(
-        path.dirname(filePath),
-        `.${path.basename(filePath)}.${process.pid}.tmp`
-    );
-    try {
-        fs.writeFileSync(temporaryPath, content);
-        JSON.parse(fs.readFileSync(temporaryPath, 'utf8'));
-        fs.renameSync(temporaryPath, filePath);
-    } finally {
-        fs.rmSync(temporaryPath, { force: true });
+export function verifiedDetail(indexPath, history) {
+    if (!/^runs\/[0-9a-f]{24}\.json$/.test(history.file)) {
+        throw new Error('Published run has an invalid detail-file path');
     }
+    const bytes = fs.readFileSync(path.join(path.dirname(indexPath), history.file));
+    const run = validateIncomingCollection({ runs: [JSON.parse(bytes)] });
+    if (!isDeepStrictEqual(run.source, history.source) || run.runner.id !== history.runner.id ||
+        run.suite !== history.suite || run.timestamp !== history.timestamp) {
+        throw new Error('Published detail record does not match the selected CI run');
+    }
+    if (!isDeepStrictEqual(storedRun(run).history, history)) {
+        throw new Error('Published index measurements do not match the retained detail record');
+    }
+    return { bytes, run };
 }
 
-export function appendResults(inputPath, indexPath = 'public/data/index.json') {
+/** Replay live records in index publication order; converted history remains inspectable, not a seed. */
+export function replayResults(indexPath, settings, ancestry, shadow = false) {
+    const indexBytes = fs.readFileSync(indexPath);
+    const index = JSON.parse(indexBytes);
+    let state = newState(settings);
+    for (const history of index.runs) {
+        validateHistoryRun(history);
+        if (history.harness_version === CONVERTED_HARNESS_VERSION) continue;
+        const { bytes, run } = verifiedDetail(indexPath, history);
+        state = recordRun(state, run, history.file, ancestry, shadow, indexDigest(bytes));
+    }
+    return { ...state, indexSha256: indexDigest(indexBytes) };
+}
+
+export function appendResults(inputPath, indexPath = 'public/data/index.json', sourceRepo) {
     const incoming = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
     const run = validateIncomingCollection(incoming);
     if (run.harness_version === CONVERTED_HARNESS_VERSION) {
         throw new Error('run.harness_version 0 is reserved for converted history');
     }
-    const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    const indexBytes = fs.readFileSync(indexPath);
+    const state = readState(indexPath, indexBytes);
+    if (state && !sourceRepo) throw new Error('Regression state is initialized; use --source-repo');
+    if (!state && sourceRepo) throw new Error('Regression state is not initialized');
+    const index = JSON.parse(indexBytes);
     if (!Array.isArray(index?.runs)) {
         throw new Error('history index must contain a runs array');
     }
@@ -123,9 +145,8 @@ export function appendResults(inputPath, indexPath = 'public/data/index.json') {
     const runPath = path.join(path.dirname(indexPath), history.file);
     const duplicate = index.runs.find((candidate) => runIdentity(candidate) === identity);
     if (duplicate !== undefined) {
-        const existingDetail = fs.existsSync(runPath)
-            ? JSON.parse(fs.readFileSync(runPath, 'utf8'))
-            : undefined;
+        const bytes = fs.existsSync(runPath) ? fs.readFileSync(runPath) : undefined;
+        const existingDetail = bytes && JSON.parse(bytes);
         if (
             JSON.stringify(duplicate) !== JSON.stringify(history) ||
             JSON.stringify(existingDetail) !== JSON.stringify(detail)
@@ -134,22 +155,33 @@ export function appendResults(inputPath, indexPath = 'public/data/index.json') {
                 `a different run already exists for ${run.runner.id} at ${run.timestamp}`
             );
         }
+        if (state) detailVerifier(indexPath)(state.runs[history.file], bytes);
         return { status: 'already-present', run, files: [indexPath, runPath] };
     }
 
-    writeAtomically(runPath, `${JSON.stringify(detail)}\n`);
     index.runs.push(history);
-    writeAtomically(indexPath, serializeIndex(index));
-    return { status: 'appended', run, files: [indexPath, runPath] };
+    const nextIndex = serializeIndex(index);
+    const nextDetail = `${JSON.stringify(detail)}\n`;
+    const next = state && recordRun(state, run, history.file, sourceAncestry(sourceRepo), false, indexDigest(nextDetail));
+    const files = [indexPath, runPath];
+    writeAtomically(runPath, nextDetail);
+    writeAtomically(indexPath, nextIndex);
+    if (next) {
+        next.indexSha256 = indexDigest(nextIndex);
+        files.push(statePath(indexPath));
+        writeAtomically(statePath(indexPath), `${JSON.stringify(next)}\n`);
+    }
+    return { status: 'appended', run, files };
 }
 
 function main() {
     const args = process.argv.slice(2);
     const validateOnly = args[0] === '--validate-only';
-    const [inputPath, indexPath] = validateOnly ? args.slice(1) : args;
-    if (!inputPath || (validateOnly ? args.length !== 2 : args.length > 2)) {
+    const tracked = args[0] === '--source-repo';
+    const [inputPath, indexPath, ...extra] = args.slice(validateOnly ? 1 : tracked ? 2 : 0);
+    if (!inputPath || extra.length || (validateOnly && indexPath)) {
         throw new Error(
-            'usage: npm run append-results -- [--validate-only] <run.json> [index.json]'
+            'usage: npm run append-results -- [--validate-only | --source-repo <checkout>] <run.json> [index.json]'
         );
     }
     if (validateOnly) {
@@ -160,7 +192,7 @@ function main() {
         process.stdout.write(`valid: ${run.runner.id} ${run.suite} ${run.timestamp}\n`);
         return;
     }
-    const result = appendResults(inputPath, indexPath);
+    const result = appendResults(inputPath, indexPath, tracked ? args[1] : undefined);
     process.stdout.write(
         `${result.status}: ${result.run.runner.id} ${result.run.suite} ${result.run.timestamp}\n`
     );

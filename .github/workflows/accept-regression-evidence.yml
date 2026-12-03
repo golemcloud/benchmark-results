@@ -1,0 +1,56 @@
+name: Accept recorded performance evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: JSON operation including a stable ID, date, reason and evidence targets
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  accept:
+    if: github.ref == 'refs/heads/master' && vars.PERFORMANCE_ACCEPTANCE_ENABLED == 'true'
+    environment: performance-acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: golemcloud/golem
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          path: results
+          token: ${{ secrets.BENCHMARK_RESULTS_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate, apply and publish exactly one state change
+        working-directory: results
+        env:
+          OPERATION: ${{ inputs.operation }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          request="$RUNNER_TEMP/performance-acceptance.json"
+          jq -e --arg actor "$ACTOR" '.actor = $actor' <<< "$OPERATION" > "$request"
+          file=public/data/regression-state.json
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin master
+            git reset --hard origin/master
+            node scripts/regression-state-cli.mjs accept public/data/index.json ../source "$request"
+            if git diff --quiet -- "$file"; then exit 0; fi
+            git add -- "$file"
+            git -c user.name='Golem Benchmark Bot' -c user.email=benchmark-bot@golem.cloud \
+              commit -m 'Accept recorded performance evidence'
+            if git push origin HEAD:master; then exit 0; fi
+          done
+          echo 'Could not publish acceptance after three attempts' >&2
+          exit 1

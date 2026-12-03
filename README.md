@@ -108,3 +108,51 @@ and writes `selection.json` (record path, SHA-256 and recorded failures) and `an
 output directory, refusing to overwrite either. Without a matching run, `analysis.json` has status
 `missing-ci-result` and `shouldAlert: false`. Golem's `analyze_ci_benchmarks.sh` launcher calls it
 from a fresh clone of this repository.
+
+## Fixed references and committed regression state (PF2)
+
+`scripts/regression-state-cli.mjs` operates on saved records only. `calibrate` accepts four
+verified same-toolchain R3 collection files and emits descriptive adverse envelopes with artifact
+hashes. These are not production bands. The `nominal-log-t95-n3` method weights each complete
+iteration equally. The interval is conditional within a run; the shared service context and small
+sample do not establish coverage across CI jobs. The method is shadow-only until separately
+approved per full series key. Durations increase adversely; scalar throughput decreases adversely.
+An explicitly declared exact byte count uses integer comparison, including an observed zero.
+
+Use `replay <index> <source-checkout> <settings.json>` to emit a shadow ledger without modifying
+the checkout. A source checkout is the Golem Git repository, not this results repository. Provide
+the complete graph for the input and stored source commits; a shallow boundary is unknown. The
+settings object has optional `timing`, `exact` and `variants` maps keyed by the full `key` returned
+by replay (including repository, runner, suite, entry, configuration, metric, PF1 key and kind).
+Timing entries name `method`, `band`, `seedFile` (a detail path from the index) and `approved`.
+Exact entries name `unit`; their retained count metric must be an explicit single value per
+iteration in the named unit. `variants` declares `{ "parallel": true }` or `{ "replaces": "<key>" }`
+when a new key shares a slot. Invalid, skipped and missing observations cannot alter accepted state.
+
+After approval, `initialize <index> <source-checkout> <settings.json> <reviewed-index-sha256>`
+creates `regression-state.json` in a disposable publishing checkout at the agreed index. Do not
+publish it until the new Golem adapter is in place. Once the file exists, old append commands fail
+before writing; the adapter commits state, index and detail together. A state/index digest mismatch
+is an error. Read-only analysis uses the opening events of the selected run and preserves
+`shouldAlert`; consumers still deduplicate by runner, suite and timestamp. Before activation the
+existing notification behavior remains in effect.
+
+For GOL-1193, use `query <index> <source-checkout> <source-repository> <commit> <coverage.json>`
+against one pinned snapshot. Coverage is an array of `{ "runner": "…", "suite": "…", "keys":
+["…"], "fullMatrix": true }` requirements. `coverage` is `unmeasured`, `incomplete` or `complete`.
+`open` is independent of coverage. A release consumer may only treat `clean: true` as passing.
+GOL-1200 owns the size writer and mapping from deployed fixture/SDK size to an exact count cell;
+an invalid or missing fixture does not emit zero bytes or satisfy required coverage.
+
+An acceptance request is `{ "id": "stable-id", "kind": "waiver", "date": "<UTC instant>",
+"reason": "…", "targets": [{ "key": "…", "regression": "…", "file": "runs/…",
+"revision": 2 }] }`. Copy `revision` from the reviewed `series[key]`. New observations on the
+same lineage and accepted changes advance it, including observations at the same source SHA.
+Query and acceptance verify the retained evidence against the recorded detail digests.
+Use the protected `performance-acceptance` environment
+with required reviewers and a scoped results write token; the workflow adds the GitHub actor.
+Enable `PERFORMANCE_ACCEPTANCE_ENABLED` only after protection and credentials are reviewed. The
+same ID and payload retry safely; a stale target rejects the entire batch. A proven timing
+improvement uses `kind: "improvement"` and no regression ID. A reasoned optimisation outcome
+goes in `public/data/optimisation-candidates.json` with `title`, `outcome`, `reason` and an HTTPS
+`evidence` link; it is not a regression waiver and does not change a reference.
