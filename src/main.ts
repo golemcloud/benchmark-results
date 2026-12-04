@@ -66,6 +66,88 @@ async function fetchJson<T>(path: string): Promise<T> {
     return response.json() as Promise<T>;
 }
 
+interface PublishedRegression {
+    entry: string;
+    metric: string;
+    config: Record<string, unknown>;
+    opened: { repository: string; file: string };
+    range: { after: string; through: string; sameCommit: boolean };
+    resolution?: { kind: 'fixed' | 'waived'; reason?: string; date?: string; level?: number };
+}
+
+/** Render published state separately so its absence does not hide benchmark results. */
+async function renderRegressionReport() {
+    const target = document.querySelector<HTMLDivElement>('#regression-list')!;
+    try {
+        const state = await fetchJson<{
+            version: number;
+            regressions: Record<string, PublishedRegression>;
+        }>('regression-state.json');
+        if (state.version !== 1) throw new Error('Unexpected regression state');
+        const list = document.createElement('ul');
+        const regressions = Object.values(state.regressions).reverse();
+        for (const item of regressions) {
+            const row = document.createElement('li');
+            const status = item.resolution
+                ? item.resolution.kind === 'waived'
+                    ? 'Waived'
+                    : 'Fixed'
+                : 'Open';
+            const label = document.createElement('strong');
+            label.textContent = `${status}: ${item.entry} · ${item.metric}`;
+            const range = item.range.sameCommit
+                ? `conflicting observations at ${item.range.through.slice(0, 12)}`
+                : `(${item.range.after.slice(0, 12)}, ${item.range.through.slice(0, 12)}]`;
+            const scope = Object.entries(item.config)
+                .map(([key, value]) => `${key}=${String(value)}`)
+                .join(', ');
+            row.append(label, ` — ${scope}; ${range}. `);
+            if (item.resolution?.kind === 'waived') {
+                row.append(
+                    `${item.resolution.reason} (${item.resolution.date}; accepted level ${item.resolution.level}). `
+                );
+            }
+            if (/^runs\/[0-9a-f]{24}\.json$/.test(item.opened.file)) {
+                const link = document.createElement('a');
+                link.href = `${DATA_BASE_URL}${item.opened.file}`;
+                link.textContent = 'Run evidence';
+                row.append(link);
+            }
+            list.append(row);
+        }
+        if (list.childElementCount) target.replaceChildren(list);
+        else target.textContent = 'No regressions recorded.';
+    } catch {
+        target.textContent = 'Regression state is not available.';
+    }
+}
+
+/** Keep optimisation outcomes separate from waivers that change a reference. */
+async function renderOptimisationCandidates() {
+    const target = document.querySelector<HTMLDivElement>('#optimisation-list')!;
+    try {
+        const candidates = await fetchJson<
+            { title: string; outcome: string; reason: string; evidence: string }[]
+        >('optimisation-candidates.json');
+        const list = document.createElement('ul');
+        for (const candidate of candidates) {
+            const row = document.createElement('li');
+            row.textContent = `${candidate.title} — ${candidate.outcome}: ${candidate.reason} `;
+            if (/^https:\/\//.test(candidate.evidence)) {
+                const link = document.createElement('a');
+                link.href = candidate.evidence;
+                link.textContent = 'Evidence';
+                row.append(link);
+            }
+            list.append(row);
+        }
+        if (list.childElementCount) target.replaceChildren(list);
+        else target.textContent = 'No optimisation candidates recorded.';
+    } catch {
+        target.textContent = 'Optimisation candidates are not available.';
+    }
+}
+
 async function loadRun(run: BenchmarkHistoryRun): Promise<BenchmarkSuiteResult> {
     const result = await fetchJson<BenchmarkSuiteResult>(run.file);
     requireSchemaTwo(result);
@@ -754,4 +836,6 @@ function setupTableInteractivity() {
     });
 }
 
+void renderRegressionReport();
+void renderOptimisationCandidates();
 void init();
