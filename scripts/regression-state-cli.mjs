@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { replayResults, validateIncomingCollection } from './append-results.mjs';
-import { detailVerifier, indexDigest, readState, sourceAncestry, statePath, writeAtomically } from './regression-files.mjs';
+import { detailVerifier, indexDigest, readState, sourceAncestry, statePath, writeState } from './regression-files.mjs';
 import { acceptEvidence, queryState } from './regression-state.mjs';
 import { adverseChange, median, observations, TIMING_METHOD } from './regression-observations.mjs';
 
@@ -60,7 +60,7 @@ function main([command, ...args]) {
         const candidate = `${JSON.stringify(state)}\n`;
         if (command === 'preview-initialization') return process.stdout.write(candidate);
         if (indexDigest(candidate) !== expected) throw new Error('Initialization does not match the reviewed ledger digest');
-        fs.writeFileSync(statePath(index), candidate, { flag: 'wx' });
+        writeState(index, state, new Set(Object.keys(state.runs)), { initialize: true });
         return;
     }
     if (command === 'query' && args.length === 5) {
@@ -74,7 +74,7 @@ function main([command, ...args]) {
         const state = readState(index);
         if (!state) throw new Error('Regression state is not initialized');
         const next = acceptEvidence(state, json(request), sourceAncestry(sourceRepo), detailVerifier(index));
-        if (next !== state) writeAtomically(statePath(index), `${JSON.stringify(next)}\n`);
+        if (next !== state) writeState(index, next, new Set());
         return;
     }
     throw new Error(`Usage:
