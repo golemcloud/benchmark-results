@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { appendResults, storedRun, validateIncomingCollection, verifiedDetail } from './append-results.mjs';
 import { indexDigest, readState, sourceAncestry, statePath } from './regression-files.mjs';
 import { observations, TIMING_METHOD } from './regression-observations.mjs';
@@ -346,7 +347,7 @@ test('initialized publication rejects legacy writes and requires source ancestry
     };
     const settingsPath = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify(settings));
-    const cli = path.join(import.meta.dirname, 'regression-state-cli.mjs');
+    const cli = fileURLToPath(new URL('./regression-state-cli.mjs', import.meta.url));
     const command = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const reviewed = command('preview-initialization', index, root, settingsPath);
     const seedPath = path.join(dir, seedFile);
