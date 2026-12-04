@@ -285,9 +285,11 @@ export function analyzePublished(indexPath, indexBytes, index, options) {
     if (!run) return { status: timestamp ? 'run-not-found' : 'no-runs', shouldAlert: false, runner, suite, candidates: [] };
     const outcome = state.runs[run.file];
     if (!outcome && run.harness_version !== 0) throw new Error(`Missing regression disposition for ${run.file}`);
-    if (outcome) detailVerifier(indexPath)(outcome);
+    const verify = detailVerifier(indexPath);
+    if (outcome) verify(outcome);
     const candidates = (outcome?.opened ?? []).map((id) => {
         const item = state.regressions[id];
+        verify(state.runs[item.referenceSource.file]);
         return {
             ...item,
             benchmark: item.entry,

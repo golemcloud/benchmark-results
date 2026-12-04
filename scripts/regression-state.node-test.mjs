@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { appendResults, replayResults, storedRun, validateIncomingCollection, verifiedDetail } from './append-results.mjs';
-import { readState, sourceAncestry, statePath } from './regression-files.mjs';
+import { appendResults, storedRun, validateIncomingCollection, verifiedDetail } from './append-results.mjs';
+import { indexDigest, readState, sourceAncestry, statePath } from './regression-files.mjs';
 import { observations, TIMING_METHOD } from './regression-observations.mjs';
 import { acceptEvidence, newState, queryState, recordRun } from './regression-state.mjs';
 import { liveRun } from './test-fixtures.mjs';
@@ -135,6 +135,7 @@ test('batch waiver is atomic, idempotent, establishes a reference and permits de
     };
     const seeded = measure(newState(settings), seed, 'seed');
     const bad = measure(seeded, addSecond(fixture(2, [130, 130, 130])), 'bad');
+    assert.equal(measure(newState(settings), replacement, 'replacement').runs.replacement.cells[replacementKey].status, 'unresolved-variant');
     assert.throws(() => measure(bad, replacement, 'replacement'), /open regression/);
     const action = { kind: 'waiver', id: 'w1', actor: 'reviewer', date: '2026-11-08T00:00:00Z', reason: 'Accepted SDK cost',
         targets: keys.map((key) => ({ key, revision: bad.series[key].revision, regression: bad.series[key].open, file: 'bad' })) };
@@ -228,6 +229,60 @@ test('invalid duration retries invalidate coverage; failed throughput is isolate
     assert.equal(statuses['rust-throughput-ops-per-sec'], 'observed');
 });
 
+test('a failed run with retained samples cannot resolve a regression', () => {
+    const { key, state } = setup(0.03);
+    const bad = measure(state, fixture(2, [120, 120, 120]), 'bad');
+    const partial = fixture(3, [100, 100, 100]);
+    for (const failure of ['run', 'executor-restart', 'cleanup-delete-worker']) {
+        partial.results[0].results[0].iteration_results[2].failures = { [failure]: ['deadline exceeded'] };
+        const attempt = measure(bad, partial, 'attempt');
+        const cleanup = failure.startsWith('cleanup-');
+        assert.equal(attempt.runs.attempt.cells[key].status, cleanup ? 'accepted' : 'incomplete');
+        assert.equal(attempt.series[key].open, cleanup ? undefined : bad.series[key].open);
+    }
+});
+
+test('exact query rejects missing ancestry, split matrices, and conflicting exact values', () => {
+    const make = (day, name, bytes) => {
+        const run = fixture(day === 1 ? 1 : 2, [100, 100, 100], 3, day);
+        run.sdk_selection = { full_matrix: true };
+        for (const i of run.results[0].results[0].iteration_results) i.count_samples[name] = [bytes];
+        return run;
+    };
+    const sizeKey = (run, name) => {
+        const { slot, seriesKey } = observations(run).find(({ metric }) => metric === name);
+        return JSON.stringify([slot, seriesKey, 'exact']);
+    };
+    const a = sizeKey(make(1, 'a', 100), 'a');
+    const b = sizeKey(make(1, 'b', 100), 'b');
+    const seeded = measure(newState({ exact: { [a]: { unit: 'bytes' }, [b]: { unit: 'bytes' } } }), make(1, 'a', 100), 'seed');
+    const first = measure(seeded, make(2, 'a', 100), 'first');
+    assert.equal(queryState(first, repo, commit(2), req([a]), ancestor).clean, true);
+    assert.equal(queryState(first, repo, commit(2), req([a]), (x, y) => x === y ? true : null).clean, false);
+    const split = measure(first, make(3, 'b', 100), 'split');
+    assert.equal(queryState(split, repo, commit(2), req([a, b], { fullMatrix: true }), ancestor).clean, false);
+    const conflict = measure(first, make(3, 'a', 99), 'conflict');
+    assert.equal(queryState(conflict, repo, commit(2), req([a]), ancestor).clean, false);
+});
+
+test('replacement coverage still depends on predecessor evidence', () => {
+    const seed = fixture(1, [100, 100, 100]);
+    const replacement = fixture(2, [90, 90, 90], 4);
+    const old = estimate(seed).key;
+    const key = estimate(replacement).key;
+    const settings = { timing: { [old]: timed(old, 0.03), [key]: timed(key, 0.03, 'replacement') },
+        variants: { [key]: { replaces: old } } };
+    const state = measure(measure(newState(settings), seed, 'seed'), replacement, 'replacement');
+    const compared = measure(state, fixture(3, [90, 90, 90], 4), 'compared');
+    for (const [snapshot, commitToQuery] of [[state, commit(2)], [compared, commit(3)]]) {
+        assert.equal(queryState(snapshot, repo, commitToQuery, req([key]), ancestor).clean, true);
+        assert.equal(queryState(snapshot, repo, commitToQuery, req([key]), (a, b) => a === commit(1) ? null : ancestor(a, b)).clean, false);
+        assert.throws(() => queryState(snapshot, repo, commitToQuery, req([key]), ancestor, ({ file }) => {
+            if (file === 'seed') throw new Error('digest mismatch');
+        }), /digest mismatch/);
+    }
+});
+
 test('initialized publication rejects legacy writes and requires source ancestry to advance', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf2-fixture-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -252,7 +307,26 @@ test('initialized publication rejects legacy writes and requires source ancestry
     set(first);
     appendResults(input, index);
     const key = estimate(first).key;
-    const state = replayResults(index, { timing: { [key]: timed(key, 0.03, storedRun(first).history.file) } }, sourceAncestry(root));
+    const seedFile = storedRun(first).history.file;
+    const successor = fixture(2, [90, 90, 90], 4);
+    successor.source.commitSha = second.source.commitSha;
+    const successorKey = estimate(successor).key;
+    const settings = {
+        timing: { [key]: timed(key, 0.03, seedFile), [successorKey]: timed(successorKey, 0.03, storedRun(successor).history.file) },
+        variants: { [successorKey]: { replaces: key } },
+    };
+    const settingsPath = path.join(dir, 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const cli = path.join(import.meta.dirname, 'regression-state-cli.mjs');
+    const command = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const reviewed = command('preview-initialization', index, root, settingsPath);
+    const seedPath = path.join(dir, seedFile);
+    const seedBytes = fs.readFileSync(seedPath, 'utf8');
+    fs.writeFileSync(seedPath, ` ${seedBytes}`);
+    assert.throws(() => command('initialize', index, root, settingsPath, indexDigest(reviewed)), /reviewed ledger digest/);
+    fs.writeFileSync(seedPath, seedBytes);
+    command('initialize', index, root, settingsPath, indexDigest(reviewed));
+    const state = readState(index);
     assert.equal(queryState(state, repo, first.source.commitSha, req([key]), sourceAncestry(root)).clean, true);
     assert.equal(queryState(state, repo, first.source.commitSha, req([key]), sourceAncestry(shallow)).coverage, 'incomplete');
     const retry = fixture(1, [150, 150, 150]);
@@ -269,17 +343,23 @@ test('initialized publication rejects legacy writes and requires source ancestry
     const file = storedRun(second).history.file;
     assert.equal(recordRun(state, second, file, sourceAncestry(shallow)).runs[file].cells[key].status, 'off-lineage');
     assert.equal(recordRun(state, second, file, sourceAncestry(shallow)).series[key].tip, first.source.commitSha);
+    fs.writeFileSync(seedPath, ` ${seedBytes}`);
+    assert.throws(() => appendResults(input, index, root), /evidence digest mismatch/);
+    const before = [index, statePath(index)].map((file) => fs.readFileSync(file, 'utf8'));
+    set(successor);
+    assert.throws(() => appendResults(input, index, root), /evidence digest mismatch/);
+    assert.deepEqual([index, statePath(index)].map((file) => fs.readFileSync(file, 'utf8')), before);
+    fs.writeFileSync(seedPath, seedBytes);
+    set(second);
     const tracked = appendResults(input, index, root);
     assert.equal(tracked.files.length, 3);
     assert.ok(readState(index).series[key].open);
     assert.equal(appendResults(input, index, root).status, 'already-present');
-    const cli = path.join(import.meta.dirname, 'regression-state-cli.mjs');
     const coverage = path.join(dir, 'coverage.json');
     const request = path.join(dir, 'request.json');
     fs.writeFileSync(coverage, JSON.stringify(req([key])));
     const disposition = readState(index).series[key];
     fs.writeFileSync(request, JSON.stringify({ ...waiver, targets: [{ key, revision: disposition.revision, regression: disposition.open, file }] }));
-    const command = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const query = () => command('query', index, root, repo, second.source.commitSha, coverage);
     assert.equal(JSON.parse(query()).open.length, 1);
     const evidence = path.join(dir, file);
@@ -295,6 +375,12 @@ test('initialized publication rejects legacy writes and requires source ancestry
     fs.writeFileSync(evidence, original);
     command('accept', index, root, request);
     assert.equal(JSON.parse(query()).clean, true);
+    const worseRetry = fixture(2, [160, 160, 160], 3, 3);
+    worseRetry.source.commitSha = second.source.commitSha;
+    worseRetry.run_id = '42-2';
+    set(worseRetry);
+    assert.equal(appendResults(input, index, root).status, 'appended');
+    assert.equal(JSON.parse(query()).clean, false);
     const bytes = fs.readFileSync(index, 'utf8');
     fs.writeFileSync(index, ` ${bytes}`);
     assert.throws(() => appendResults(input, index, root), /state\/index mismatch/);

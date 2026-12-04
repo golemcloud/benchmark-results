@@ -11,7 +11,7 @@ export function newState(settings = {}) {
 }
 
 /** True ancestry only: false and unknown can never advance a tracked series. */
-export function recordRun(previous, run, file, isAncestor, shadow = false, detailSha256) {
+export function recordRun(previous, run, file, isAncestor, shadow = false, detailSha256, verify = () => {}) {
     const state = structuredClone(previous);
     if (Object.hasOwn(state.runs, file)) return state;
     const { repository, commitSha: commit } = run.source;
@@ -52,8 +52,12 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
             continue;
         }
         const replacement = predecessor?.slot === cell.slot;
+        if (predecessorKey && !replacement) {
+            record('unresolved-variant');
+            continue;
+        }
         const replacementOnLineage = !replacement || (knownCommit &&
-            (predecessor.tip === commit || isAncestor(predecessor.tip, commit) === true));
+            isAncestor(predecessor.tip, commit) === true && isAncestor(predecessor.referenceSource.commit, commit) === true);
         if (!knownCommit || !replacementOnLineage) {
             record('off-lineage');
             continue;
@@ -70,6 +74,11 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
                 record('unseeded');
                 continue;
             }
+            if (replacement) {
+                verify(state.runs[predecessor.referenceSource.file]);
+                observed.referenceFile = predecessor.referenceSource.file;
+                observed.referenceKey = predecessorKey;
+            }
             series = state.series[key] = {
                 ...identity, key, kind, reference: level, referenceSource: source,
                 accepted: source, tip: commit, revision: 1, history: [{ kind: 'seed', level, ...source }],
@@ -85,6 +94,11 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
             continue;
         }
         const previousLevel = series.reference;
+        verify(state.runs[series.referenceSource.file]);
+        if (isAncestor(series.referenceSource.commit, commit) !== true) {
+            record('off-lineage');
+            continue;
+        }
         observed.referenceFile = series.referenceSource.file;
         const adverse = kind === 'exact' ? level > previousLevel
             : adverseChange(kind, kind === 'rate' ? upper : lower, previousLevel) - band > Number.EPSILON * 8;
@@ -145,6 +159,7 @@ export function acceptEvidence(previous, action, isAncestor, verify = () => {}) 
         const cell = run?.cells[key];
         const open = state.regressions[regression];
         if (!series || series.retiredBy || !run || !cell || keys.has(key) || revision !== series.revision ||
+            isAncestor(series.referenceSource.commit, run.commit) !== true ||
             isAncestor(run.commit, series.tip) !== true) {
             throw new Error(`Stale or invalid acceptance evidence for ${key}`);
         }
@@ -196,17 +211,34 @@ export function queryState(state, repository, commit, required, isAncestor, veri
         throw new Error('Expected a source repository, full commit SHA and nonempty coverage requirements');
     }
     const exact = Object.values(state.runs).filter((run) => run.repository === repository && run.commit === commit);
+    const qualifyingAttempts = new Set();
     const missing = required.flatMap(({ runner, suite, keys, fullMatrix }) => {
         const runs = exact.filter((run) => run.runner === runner && run.suite === suite);
         for (const run of runs) verify(run);
-        return keys.filter((key) => {
-            for (const run of runs) {
-                const referenceFile = run.cells[key]?.referenceFile;
-                if (referenceFile) verify(state.runs[referenceFile]);
+        const qualifies = (run, key) => {
+            let cell = run.cells[key];
+            if (!['accepted', 'regressed'].includes(cell?.status)) return false;
+            while (cell.referenceFile) {
+                const reference = state.runs[cell.referenceFile];
+                verify(reference);
+                if (!reference || isAncestor(reference.commit, commit) !== true) return false;
+                key = cell.referenceKey ?? key;
+                cell = reference.cells[key];
+                if (!cell) return false;
             }
-            const attempts = runs.flatMap((run) => run.cells[key] ? [run.cells[key].status] : []);
-            return !runs.some((run) => (!fullMatrix || run.fullMatrix) &&
-                ['accepted', 'regressed'].includes(run.cells[key]?.status)) || new Set(attempts).size > 1;
+            return isAncestor(run.commit, commit) === true;
+        };
+        const candidates = runs.filter((run) => (!fullMatrix || run.fullMatrix) && keys.every((key) => qualifies(run, key)));
+        const sameMatrix = candidates.length > 0;
+        for (const run of candidates) qualifyingAttempts.add(run.file);
+        return keys.filter((key) => {
+            const attempts = runs.filter((run) => run.cells[key] || run.fullMatrix === true);
+            const statuses = new Set(attempts.map((run) => run.cells[key]?.status));
+            const exactValues = state.series[key]?.kind === 'exact'
+                ? new Set(attempts.map((run) => run.cells[key]?.level)) : new Set();
+            if (!fullMatrix) for (const run of attempts) if (qualifies(run, key)) qualifyingAttempts.add(run.file);
+            return (fullMatrix ? !sameMatrix : !attempts.some((run) => qualifies(run, key))) ||
+                statuses.size > 1 || exactValues.size > 1;
         }).map((key) => ({ runner, suite, key }));
     });
     let unknown = isAncestor(commit, commit) !== true;
@@ -240,5 +272,5 @@ export function queryState(state, repository, commit, required, isAncestor, veri
         return !(regression.resolution?.kind === 'fixed' && ancestry(regression.resolution.commit, commit));
     });
     const coverage = !exact.length ? 'unmeasured' : missing.length || unknown ? 'incomplete' : 'complete';
-    return { repository, commit, coverage, missing, open, clean: coverage === 'complete' && !open.length };
+    return { repository, commit, coverage, missing, open, qualifyingAttempts: [...qualifyingAttempts], clean: coverage === 'complete' && !open.length };
 }

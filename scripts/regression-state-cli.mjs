@@ -7,18 +7,24 @@ import { adverseChange, median, observations, TIMING_METHOD } from './regression
 const json = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
-function calibrate(files) {
+function calibrate(manifest, files) {
+    const { toolchain, artifacts } = manifest;
+    if (typeof toolchain !== 'string' || !toolchain.trim() || !artifacts || Object.keys(artifacts).length !== files.length) {
+        throw new Error('Expected a reviewed toolchain and four artifact digests');
+    }
     const evidence = [];
     const cells = new Map();
     for (const file of files) {
         const bytes = fs.readFileSync(file);
         const run = validateIncomingCollection(JSON.parse(bytes));
         const id = run.run_id;
+        const sha256 = indexDigest(bytes);
+        if (!Object.hasOwn(artifacts, id) || artifacts[id] !== sha256) throw new Error(`Artifact not in reviewed cohort: ${id}`);
         if (!id || evidence.some((item) => item.id === id) ||
             (evidence.length && evidence[0].commit !== run.source.commitSha)) {
             throw new Error('Calibration expects four distinct runs at the same source commit');
         }
-        evidence.push({ id, commit: run.source.commitSha, sha256: indexDigest(bytes) });
+        evidence.push({ id, commit: run.source.commitSha, sha256 });
         for (const cell of observations(run)) {
             if (cell.status !== 'observed') continue;
             const estimates = cells.get(cell.key) ?? [];
@@ -38,21 +44,23 @@ function calibrate(files) {
             band: adverseChange(kind, extremes[1], extremes[0]), estimates: values,
         };
     }
-    return { evidence, timing, note: 'Descriptive envelope only. Supply four verified same-toolchain records; never pool compilers.' };
+    return { toolchain, evidence, timing, note: 'Descriptive envelope only. Never pool compilers.' };
 }
 
 function main([command, ...args]) {
-    if (command === 'calibrate' && args.length === 4) return print(calibrate(args));
-    if (['replay', 'initialize'].includes(command) && args.length === (command === 'replay' ? 3 : 4)) {
+    if (command === 'calibrate' && args.length === 5) return print(calibrate(json(args[0]), args.slice(1)));
+    if (['replay', 'preview-initialization', 'initialize'].includes(command) && args.length === (command === 'initialize' ? 4 : 3)) {
         const [index, sourceRepo, settingsFile, expected] = args;
         const settings = json(settingsFile);
-        if (command === 'initialize' && (fs.existsSync(statePath(index)) || indexDigest(fs.readFileSync(index)) !== expected)) {
-            throw new Error('Expected an uninitialized checkout at the reviewed index digest');
+        if (command === 'initialize' && fs.existsSync(statePath(index))) {
+            throw new Error('Expected an uninitialized checkout');
         }
         const state = replayResults(index, settings, sourceAncestry(sourceRepo), command === 'replay');
         if (command === 'replay') return print(state);
-        if (state.indexSha256 !== expected) throw new Error('Index changed during initialization');
-        fs.writeFileSync(statePath(index), `${JSON.stringify(state)}\n`, { flag: 'wx' });
+        const candidate = `${JSON.stringify(state)}\n`;
+        if (command === 'preview-initialization') return process.stdout.write(candidate);
+        if (indexDigest(candidate) !== expected) throw new Error('Initialization does not match the reviewed ledger digest');
+        fs.writeFileSync(statePath(index), candidate, { flag: 'wx' });
         return;
     }
     if (command === 'query' && args.length === 5) {
@@ -70,9 +78,10 @@ function main([command, ...args]) {
         return;
     }
     throw new Error(`Usage:
-  calibrate <four saved same-toolchain run collection files>
+  calibrate <reviewed-cohort.json> <four saved same-toolchain run collection files>
   replay <index> <source-checkout> <settings.json>
-  initialize <index> <source-checkout> <settings.json> <reviewed-index-sha256>
+  preview-initialization <index> <source-checkout> <settings.json>
+  initialize <index> <source-checkout> <settings.json> <reviewed-ledger-sha256>
   query <index> <source-checkout> <source-repository> <commit> <coverage.json>
   accept <index> <source-checkout> <operation.json>`);
 }

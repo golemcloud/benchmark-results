@@ -39,6 +39,11 @@ export function observations(run, exactSeries = {}, timing = {}) {
                 ...Object.keys(result.failures ?? {}).filter((metric) => result.failures[metric].count > 0),
                 ...iterations.flatMap((iteration) => Object.keys(iteration.failures).filter((metric) => iteration.failures[metric].length)),
             ]);
+            // Saved records do not distinguish unscoped phase errors from metric failures.
+            // Only invocation diagnostics and explicit non-measurements have known local scope.
+            const unscopedFailure = [...failures].some((key) => !key.startsWith('cleanup-') &&
+                !/(?:^|-)invocation$/.test(key) &&
+                !iterations.some((iteration) => iteration.non_measurements?.[key]?.status === 'invalid'));
             const metrics = new Set([
                 ...Object.keys(result.duration_results ?? {}),
                 ...Object.keys(result.count_results ?? {}),
@@ -66,7 +71,7 @@ export function observations(run, exactSeries = {}, timing = {}) {
                 const prefix = metric.match(/^(.*?)(?:throughput-ops-per-sec|batch-duration|batch-completions)$/)?.[1];
                 const failedBatch = prefix !== undefined && ['', 'local-', 'remote-'].some((route) =>
                     failures.has(`${prefix}${route}invocation`));
-                const unavailable = result.invalid_reasons?.length || failures.has(metric) || failedBatch ||
+                const unavailable = result.invalid_reasons?.length || failures.has(metric) || failedBatch || unscopedFailure ||
                     iterations.some((iteration) => iteration.skipped || iteration.invalid_reasons?.length ||
                         iteration.non_measurements?.[metric]) ||
                     (hasDuration && hasCount) || samples.some((values) => !values?.length);

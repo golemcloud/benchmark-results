@@ -162,7 +162,7 @@ export function appendResults(inputPath, indexPath = 'public/data/index.json', s
     index.runs.push(history);
     const nextIndex = serializeIndex(index);
     const nextDetail = `${JSON.stringify(detail)}\n`;
-    const next = state && recordRun(state, run, history.file, sourceAncestry(sourceRepo), false, indexDigest(nextDetail));
+    const next = state && recordRun(state, run, history.file, sourceAncestry(sourceRepo), false, indexDigest(nextDetail), detailVerifier(indexPath));
     const files = [indexPath, runPath];
     writeAtomically(runPath, nextDetail);
     writeAtomically(indexPath, nextIndex);

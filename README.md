@@ -111,8 +111,9 @@ from a fresh clone of this repository.
 
 ## Fixed references and committed regression state (PF2)
 
-`scripts/regression-state-cli.mjs` operates on saved records only. `calibrate` accepts four
-verified same-toolchain R3 collection files and emits descriptive adverse envelopes with artifact
+`scripts/regression-state-cli.mjs` operates on saved records only. `calibrate` takes a reviewed
+cohort file, `{ "toolchain": "<externally verified compiler>", "artifacts": { "<run ID>": "<SHA-256>" } }`,
+and four matching same-toolchain R3 collections. It emits descriptive adverse envelopes with artifact
 hashes. These are not production bands. The `nominal-log-t95-n3` method weights each complete
 iteration equally. The interval is conditional within a run; the shared service context and small
 sample do not establish coverage across CI jobs. The method is shadow-only until separately
@@ -129,8 +130,9 @@ Exact entries name `unit`; their retained count metric must be an explicit singl
 iteration in the named unit. `variants` declares `{ "parallel": true }` or `{ "replaces": "<key>" }`
 when a new key shares a slot. Invalid, skipped and missing observations cannot alter accepted state.
 
-After approval, `initialize <index> <source-checkout> <settings.json> <reviewed-index-sha256>`
-creates `regression-state.json` in a disposable publishing checkout at the agreed index. Do not
+Run `preview-initialization <index> <source-checkout> <settings.json>` and review its output.
+After approval, `initialize <index> <source-checkout> <settings.json> <reviewed-ledger-sha256>`
+requires the digest of that exact output, binding the settings, index and raw detail bytes. Do not
 publish it until the new Golem adapter is in place. Once the file exists, old append commands fail
 before writing; the adapter commits state, index and detail together. A state/index digest mismatch
 is an error. Read-only analysis uses the opening events of the selected run and preserves
@@ -140,7 +142,9 @@ existing notification behavior remains in effect.
 For GOL-1193, use `query <index> <source-checkout> <source-repository> <commit> <coverage.json>`
 against one pinned snapshot. Coverage is an array of `{ "runner": "…", "suite": "…", "keys":
 ["…"], "fullMatrix": true }` requirements. `coverage` is `unmeasured`, `incomplete` or `complete`.
-`open` is independent of coverage. A release consumer may only treat `clean: true` as passing.
+`open` is independent of coverage. Full-matrix requests require one qualifying attempt per runner
+and suite; `qualifyingAttempts` lists the retained files. Conflicting exact values are incomplete.
+A release consumer may only treat `clean: true` as passing.
 GOL-1200 owns the size writer and mapping from deployed fixture/SDK size to an exact count cell;
 an invalid or missing fixture does not emit zero bytes or satisfy required coverage.
 
