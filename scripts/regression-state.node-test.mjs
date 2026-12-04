@@ -103,7 +103,7 @@ test('explicit scalar rates and exact bytes differ from generic counts and absen
     const first = size(1, 1, 500);
     const firstCells = observations(first);
     const generic = firstCells.find(({ metric }) => metric === 'component_size');
-    assert.equal(generic.status, 'unsupported');
+    assert.equal(generic.status, 'observed');
     const exact = JSON.stringify([generic.slot, generic.seriesKey, 'exact']);
     const rate = firstCells.find(({ kind }) => kind === 'rate').key;
     let state = measure(newState({ exact: { [exact]: { unit: 'bytes' } }, timing: { [rate]: timed(rate, 0.1) } }), first, 'seed');
@@ -116,6 +116,35 @@ test('explicit scalar rates and exact bytes differ from generic counts and absen
     assert.equal(state.runs.missing.cells[exact].status, 'incomplete');
     assert.ok(state.series[exact].open);
     assert.equal(state.series[rate].open, undefined);
+});
+
+test('new daily counts seed once, compare both directions, and keep zero distinct from missing', () => {
+    const counts = (day, counts) => {
+        const run = fixture(day, [100, 100, 100]);
+        run.results[0].results[0].iteration_results.forEach((iteration, i) => {
+            if (counts[i] !== null) iteration.count_samples.retries = [counts[i]];
+        });
+        return run;
+    };
+    const seed = counts(2, [4, 5, 6]);
+    const { key } = observations(seed).find(({ kind }) => kind === 'count');
+    const state = newState({ newSeries: { repository: repo, ref: seed.source.ref, runner: 'runner-a', suite: 'CI',
+        after: fixture(1, [100, 100, 100]).timestamp } });
+    const feature = counts(2, [80, 80, 80]);
+    feature.source.ref = 'refs/heads/feature';
+    assert.equal(measure(state, feature, 'feature').series[key], undefined);
+    const seeded = measure(state, seed, 'seed');
+    assert.equal(seeded.series[key].reference, 5);
+    assert.equal(seeded.series[key].initialBand, 0.2);
+    assert.equal(measure(seeded, counts(3, [null, 0, 0]), 'partial').runs.partial.cells[key].status, 'incomplete');
+    assert.equal(measure(seeded, counts(3, [2, 5, 8]), 'straddle').runs.straddle.cells[key].status, 'inconclusive');
+    for (const value of [0, 9]) {
+        const next = measure(seeded, counts(3, [value, value, value]), 'changed');
+        assert.equal(next.runs.changed.cells[key].status, 'regressed');
+        assert.equal(next.series[key].reference, 5);
+    }
+    const zero = measure(state, counts(2, [0, 0, 0]), 'zero');
+    assert.equal(measure(zero, counts(3, [1, 1, 1]), 'first-retry').runs['first-retry'].cells[key].status, 'regressed');
 });
 
 test('batch waiver is atomic, idempotent, establishes a reference and permits declared rollover', () => {
@@ -336,7 +365,6 @@ test('initialized publication rejects legacy writes and requires source ancestry
         targets: [{ key, revision: retried.series[key].revision, regression: retried.series[key].open, file: 'retry' }] };
     assert.throws(() => acceptEvidence(retried, waiver, sourceAncestry(shallow)), /Stale or invalid/);
     assert.equal(acceptEvidence(retried, waiver, sourceAncestry(root)).series[key].open, undefined);
-    fs.writeFileSync(statePath(index), JSON.stringify(state));
     set(second);
     assert.throws(() => appendResults(input, index), /Regression state is initialized/);
     assert.equal(sourceAncestry(shallow)(first.source.commitSha, second.source.commitSha), null);
@@ -352,7 +380,12 @@ test('initialized publication rejects legacy writes and requires source ancestry
     fs.writeFileSync(seedPath, seedBytes);
     set(second);
     const tracked = appendResults(input, index, root);
-    assert.equal(tracked.files.length, 3);
+    assert.equal(tracked.files.length, 4);
+    const dispositionPath = path.join(dir, 'regression-runs', path.basename(file));
+    const dispositionBytes = fs.readFileSync(dispositionPath, 'utf8');
+    fs.writeFileSync(dispositionPath, ` ${dispositionBytes}`);
+    assert.throws(() => readState(index), /disposition digest mismatch/);
+    fs.writeFileSync(dispositionPath, dispositionBytes);
     assert.ok(readState(index).series[key].open);
     assert.equal(appendResults(input, index, root).status, 'already-present');
     const coverage = path.join(dir, 'coverage.json');

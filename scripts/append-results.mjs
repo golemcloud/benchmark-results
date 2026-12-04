@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { CONVERTED_HARNESS_VERSION, validateHistoryRun, validateRecord } from './record.mjs';
-import { detailVerifier, indexDigest, readState, sourceAncestry, statePath, writeAtomically } from './regression-files.mjs';
+import { detailVerifier, indexDigest, readState, sourceAncestry, writeAtomically, writeState } from './regression-files.mjs';
 import { newState, recordRun } from './regression-state.mjs';
 
 function requireString(value, name) {
@@ -168,8 +168,7 @@ export function appendResults(inputPath, indexPath = 'public/data/index.json', s
     writeAtomically(indexPath, nextIndex);
     if (next) {
         next.indexSha256 = indexDigest(nextIndex);
-        files.push(statePath(indexPath));
-        writeAtomically(statePath(indexPath), `${JSON.stringify(next)}\n`);
+        files.push(...writeState(indexPath, next, new Set([history.file])));
     }
     return { status: 'appended', run, files };
 }

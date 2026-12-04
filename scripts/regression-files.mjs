@@ -6,6 +6,11 @@ import path from 'node:path';
 export const statePath = (indexPath) => path.join(path.dirname(indexPath), 'regression-state.json');
 export const indexDigest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+function dispositionPath(indexPath, file) {
+    if (!/^runs\/[0-9a-f]{24}\.json$/.test(file)) throw new Error(`Invalid disposition path: ${file}`);
+    return path.join(path.dirname(indexPath), 'regression-runs', path.basename(file));
+}
+
 export function detailVerifier(indexPath) {
     const checked = new Map();
     return (run, bytes) => {
@@ -30,7 +35,42 @@ export function readState(indexPath, indexBytes = fs.readFileSync(indexPath)) {
             !state[field] || typeof state[field] !== 'object' || Array.isArray(state[field]))) {
         throw new Error('Invalid regression state or state/index mismatch');
     }
+    for (const [key, series] of Object.entries(state.series)) {
+        const [slot, seriesKey, kind] = JSON.parse(key);
+        const [, , , entry, config, metric] = JSON.parse(slot);
+        Object.assign(series, { key, slot, seriesKey, kind, entry, config, metric });
+    }
+    for (const [file, sha256] of Object.entries(state.runs)) {
+        const bytes = fs.readFileSync(dispositionPath(indexPath, file));
+        if (indexDigest(bytes) !== sha256) throw new Error(`Regression disposition digest mismatch: ${file}`);
+        const run = JSON.parse(bytes);
+        if (run.file !== file) throw new Error(`Regression disposition path mismatch: ${file}`);
+        state.runs[file] = run;
+    }
     return state;
+}
+
+/** The manifest commits immutable per-run decisions by digest, without copying their cells. */
+export function writeState(indexPath, state, newFiles, { initialize = false } = {}) {
+    const series = Object.fromEntries(Object.entries(state.series).map(([key, {
+        key: _key, slot, seriesKey, kind, entry, config, metric, ...stateFields
+    }]) => [key, stateFields]));
+    const manifest = { ...state, series, runs: {} };
+    const added = [];
+    for (const [file, run] of Object.entries(state.runs)) {
+        const bytes = `${JSON.stringify(run)}\n`;
+        manifest.runs[file] = indexDigest(bytes);
+        if (newFiles.has(file)) {
+            const target = dispositionPath(indexPath, file);
+            writeAtomically(target, bytes);
+            added.push(target);
+        }
+    }
+    const file = statePath(indexPath);
+    const bytes = `${JSON.stringify(manifest)}\n`;
+    if (initialize) fs.writeFileSync(file, bytes, { flag: 'wx' });
+    else writeAtomically(file, bytes);
+    return [...added, file];
 }
 
 export function writeAtomically(filePath, content) {

@@ -1,6 +1,7 @@
 import { CONVERTED_HARNESS_VERSION } from './record.mjs';
 
 export const TIMING_METHOD = 'nominal-log-t95-n3';
+export const COUNT_METHOD = 'observed-count-range-n3';
 
 export function median(values) {
     const sorted = [...values].sort((a, b) => a - b);
@@ -24,7 +25,14 @@ export function timingInterval(values) {
 
 /** Adverse change is positive, regardless of metric direction. */
 export function adverseChange(kind, value, reference) {
+    if (kind === 'count') return Math.abs(value - reference) / Math.max(1, reference);
     return kind === 'rate' ? 1 - value / reference : value / reference - 1;
+}
+
+export function changeBounds(kind, lower, upper, reference) {
+    const a = adverseChange(kind, lower, reference);
+    const b = adverseChange(kind, upper, reference);
+    return [kind === 'count' && lower <= reference && reference <= upper ? 0 : Math.min(a, b), Math.max(a, b)];
 }
 
 /** Extract a compact observation per cell from a validated schema-2 detail record. */
@@ -75,8 +83,8 @@ export function observations(run, exactSeries = {}, timing = {}) {
                     iterations.some((iteration) => iteration.skipped || iteration.invalid_reasons?.length ||
                         iteration.non_measurements?.[metric]) ||
                     (hasDuration && hasCount) || samples.some((values) => !values?.length);
-                if (unavailable || kind === 'count') {
-                    cells.push({ ...cell, status: unavailable ? 'incomplete' : 'unsupported' });
+                if (unavailable) {
+                    cells.push({ ...cell, status: 'incomplete' });
                     continue;
                 }
                 if (kind === 'exact') {
@@ -88,8 +96,15 @@ export function observations(run, exactSeries = {}, timing = {}) {
                         : { ...cell, status: 'incomplete' });
                     continue;
                 }
-                const estimates = kind === 'duration' ? samples.map(median)
+                const estimates = kind === 'duration' || kind === 'count' ? samples.map(median)
                     : samples.map((values) => values.length === 1 ? values[0] : NaN);
+                if (kind === 'count') {
+                    cells.push(estimates.length === 3 && estimates.every((value) => value >= 0 && value <= Number.MAX_SAFE_INTEGER)
+                        ? { ...cell, status: 'observed', method: COUNT_METHOD, estimates, level: median(estimates),
+                            lower: Math.min(...estimates), upper: Math.max(...estimates) }
+                        : { ...cell, status: 'incomplete' });
+                    continue;
+                }
                 const interval = timingInterval(estimates);
                 cells.push(interval ? { ...cell, status: 'observed', ...interval, estimates }
                     : { ...cell, status: 'incomplete' });

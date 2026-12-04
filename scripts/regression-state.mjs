@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { adverseChange, observations, TIMING_METHOD } from './regression-observations.mjs';
+import { adverseChange, changeBounds, COUNT_METHOD, observations, TIMING_METHOD } from './regression-observations.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -22,17 +22,24 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
         fullMatrix: run.sdk_selection?.full_matrix === true,
         cells: {}, summary: {}, opened: [],
     };
-    const { exact, timing = {}, variants = {} } = state.settings;
+    const { exact, timing = {}, variants = {}, newSeries } = state.settings;
+    const trackNewSeries = newSeries && repository === newSeries.repository && run.source.ref === newSeries.ref &&
+        outcome.runner === newSeries.runner && outcome.suite === newSeries.suite &&
+        Date.parse(run.timestamp) > Date.parse(newSeries.after);
     const slots = new Set(Object.values(state.series).map(({ slot }) => slot));
     const knownCommit = isAncestor(commit, commit) === true;
     for (const cell of observations(run, exact, timing)) {
-        const { key, kind, level, lower, upper, status, estimates, ...identity } = cell;
-        const config = timing[key];
+        const { key, kind, level, lower, upper, status, method, estimates, ...identity } = cell;
+        let series = state.series[key];
+        const automaticallyTracked = !timing[key] && kind !== 'exact' && trackNewSeries;
+        const automaticBand = automaticallyTracked && status === 'observed'
+            ? series?.initialBand ?? Math.ceil(Math.max(0, ...estimates.map((value) => adverseChange(kind, value, level))) * 100) / 100
+            : undefined;
+        const config = timing[key] ?? (automaticBand === undefined ? undefined : { method, band: automaticBand, approved: true, seedFile: file });
         const band = config?.band;
-        const policy = config?.method === TIMING_METHOD && Number.isFinite(band) && band >= 0 &&
+        const policy = config?.method === (kind === 'count' ? COUNT_METHOD : TIMING_METHOD) && Number.isFinite(band) && band >= 0 &&
             (config.approved === true || shadow);
         const observed = { status, ...(kind === 'exact' ? { level } : { level, lower, upper }) };
-        let series = state.series[key];
         const predecessorKey = variants[key]?.replaces;
         const predecessor = state.series[predecessorKey];
         if (series && knownCommit && (series.tip === commit || isAncestor(series.tip, commit) === true)) {
@@ -40,14 +47,14 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
         }
         const record = (status) => {
             outcome.summary[status] = (outcome.summary[status] ?? 0) + 1;
-            if (config || kind === 'exact') outcome.cells[key] = { ...observed, status };
+            if (config || series || kind === 'exact') outcome.cells[key] = { ...observed, status };
         };
         if (status !== 'observed') {
             record(status);
             continue;
         }
         if (series?.retiredBy || (!series && slots.has(cell.slot) &&
-            !(variants[key]?.parallel === true || predecessor?.slot === cell.slot))) {
+            !(variants[key]?.parallel === true || predecessor?.slot === cell.slot || (automaticallyTracked && !variants[key])))) {
             record('unresolved-variant');
             continue;
         }
@@ -83,6 +90,7 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
                 ...identity, key, kind, reference: level, referenceSource: source,
                 accepted: source, tip: commit, revision: 1, history: [{ kind: 'seed', level, ...source }],
             };
+            if (automaticBand !== undefined) series.initialBand = automaticBand;
             slots.add(cell.slot);
             if (replacement) predecessor.retiredBy = key;
             record('accepted');
@@ -100,10 +108,9 @@ export function recordRun(previous, run, file, isAncestor, shadow = false, detai
             continue;
         }
         observed.referenceFile = series.referenceSource.file;
-        const adverse = kind === 'exact' ? level > previousLevel
-            : adverseChange(kind, kind === 'rate' ? upper : lower, previousLevel) - band > Number.EPSILON * 8;
-        const clean = kind === 'exact' ? level <= previousLevel
-            : adverseChange(kind, kind === 'rate' ? lower : upper, previousLevel) - band <= Number.EPSILON * 8;
+        const [best, worst] = changeBounds(kind, lower, upper, previousLevel);
+        const adverse = kind === 'exact' ? level > previousLevel : best - band > Number.EPSILON * 8;
+        const clean = kind === 'exact' ? level <= previousLevel : worst - band <= Number.EPSILON * 8;
         observed.status = adverse ? 'regressed' : clean ? 'accepted' : 'inconclusive';
         if (kind !== 'exact') Object.assign(observed, { changeRatio: adverseChange(kind, level, previousLevel), band });
         if (adverse && !series.open) {
@@ -181,7 +188,7 @@ export function acceptEvidence(previous, action, isAncestor, verify = () => {}) 
             }
             open.resolution = { kind: 'waived', operation: id, reason, actor, date, file, level: cell.level };
             delete series.open;
-        } else if (series.open || series.kind === 'exact' || cell.status !== 'accepted' || run.commit !== series.tip ||
+        } else if (series.open || ['exact', 'count'].includes(series.kind) || cell.status !== 'accepted' || run.commit !== series.tip ||
             adverseChange(series.kind, series.kind === 'rate' ? cell.lower : cell.upper, series.reference) >= 0) {
             throw new Error(`Not eligible improvement evidence for ${key}`);
         }
@@ -198,8 +205,8 @@ export function acceptEvidence(previous, action, isAncestor, verify = () => {}) 
 
 function exceedsWaiver(kind, cell, reference) {
     if (kind === 'exact') return cell.level > reference;
-    const worst = kind === 'rate' ? cell.lower : cell.upper;
-    return cell.level !== reference && adverseChange(kind, worst, reference) - cell.band > Number.EPSILON * 8;
+    const [, worst] = changeBounds(kind, cell.lower, cell.upper, reference);
+    return cell.level !== reference && worst - cell.band > Number.EPSILON * 8;
 }
 
 /** Coverage and blockers are independent; absence of an open regression never proves coverage. */

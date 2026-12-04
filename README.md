@@ -118,6 +118,9 @@ hashes. These are not production bands. The `nominal-log-t95-n3` method weights 
 iteration equally. The interval is conditional within a run; the shared service context and small
 sample do not establish coverage across CI jobs. The method is shadow-only until separately
 approved per full series key. Durations increase adversely; scalar throughput decreases adversely.
+For other counts, `observed-count-range-n3` checks both directions against the accepted reference.
+It uses the range of the three iteration medians, not a confidence interval. A count outside the
+band is a change to investigate, not evidence that increasing or decreasing that counter is worse.
 An explicitly declared exact byte count uses integer comparison, including an observed zero.
 
 Use `replay <index> <source-checkout> <settings.json>` to emit a shadow ledger without modifying
@@ -129,12 +132,18 @@ Timing entries name `method`, `band`, `seedFile` (a detail path from the index) 
 Exact entries name `unit`; their retained count metric must be an explicit single value per
 iteration in the named unit. `variants` declares `{ "parallel": true }` or `{ "replaces": "<key>" }`
 when a new key shares a slot. Invalid, skipped and missing observations cannot alter accepted state.
+The optional `newSeries` policy names the `repository`, `ref`, `runner`, `suite`, and `after` cutoff
+timestamp for automatic coverage. After that cutoff, a matching run's first valid observation of
+an unconfigured series sets a fixed reference and a provisional band from the adverse iteration
+spread. It does not replace any other PF1 key. An explicit per-series policy takes precedence.
 
 Run `preview-initialization <index> <source-checkout> <settings.json>` and review its output.
 After approval, `initialize <index> <source-checkout> <settings.json> <reviewed-ledger-sha256>`
 requires the digest of that exact output, binding the settings, index and raw detail bytes. Do not
 publish it until the new Golem adapter is in place. Once the file exists, old append commands fail
-before writing; the adapter commits state, index and detail together. A state/index digest mismatch
+before writing; the adapter commits the manifest, index, detail and one immutable run disposition
+together. The manifest references the dispositions in `public/data/regression-runs/` by digest.
+A state/index or disposition digest mismatch
 is an error. Read-only analysis uses the opening events of the selected run and preserves
 `shouldAlert`; consumers still deduplicate by runner, suite and timestamp. Before activation the
 existing notification behavior remains in effect.
