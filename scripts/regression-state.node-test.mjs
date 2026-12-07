@@ -148,6 +148,20 @@ test('new daily counts seed once, compare both directions, and keep zero distinc
     assert.equal(measure(zero, counts(3, [1, 1, 1]), 'first-retry').runs['first-retry'].cells[key].status, 'regressed');
 });
 
+test('secondary diagnostics never become series, but their failures still invalidate the run', () => {
+    const run = fixture(1, [100, 100, 100]);
+    for (const iteration of run.results[0].results[0].iteration_results) {
+        iteration.duration_samples['worker-0__secondary'] = [100];
+        iteration.count_samples['worker-0-retries__secondary'] = [0];
+    }
+    const state = newState({ newSeries: { repository: repo, ref: run.source.ref, runner: 'runner-a', suite: 'CI',
+        after: '2026-01-01T00:00:00Z' } });
+    assert.deepEqual(observations(run).map(({ metric }) => metric), ['invocation']);
+    assert.equal(Object.keys(measure(state, run, 'seed').series).length, 1);
+    run.results[0].results[0].iteration_results[0].failures = { 'worker-0__secondary': ['status 503'] };
+    assert.deepEqual(observations(run).map(({ status }) => status), ['incomplete']);
+});
+
 test('batch waiver is atomic, idempotent, establishes a reference and permits declared rollover', () => {
     const addSecond = (run) => {
         const cell = run.results[0].results[0];

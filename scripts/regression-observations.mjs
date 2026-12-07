@@ -63,6 +63,8 @@ export function observations(run, exactSeries = {}, timing = {}) {
                 ]),
             ]);
             for (const metric of metrics) {
+                // Secondary results are per-worker diagnostics; failures above still invalidate the run.
+                if (metric.endsWith('__secondary')) continue;
                 const slot = JSON.stringify([run.source.repository, run.runner.id, run.suite, entry.name, config, metric]);
                 const hasDuration = iterations.some((iteration) => Object.hasOwn(iteration.duration_samples, metric));
                 const hasCount = iterations.some((iteration) => Object.hasOwn(iteration.count_samples, metric));

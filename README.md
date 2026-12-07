@@ -132,6 +132,8 @@ Timing entries name `method`, `band`, `seedFile` (a detail path from the index) 
 Exact entries name `unit`; their retained count metric must be an explicit single value per
 iteration in the named unit. `variants` declares `{ "parallel": true }` or `{ "replaces": "<key>" }`
 when a new key shares a slot. Invalid, skipped and missing observations cannot alter accepted state.
+Secondary (`__secondary`) results are per-worker diagnostics and never become series; a failure
+recorded under a secondary key still invalidates the configuration.
 The optional `newSeries` policy names the `repository`, `ref`, `runner`, `suite`, and `after` cutoff
 timestamp for automatic coverage. After that cutoff, a matching run's first valid observation of
 an unconfigured series sets a fixed reference and a provisional band from the adverse iteration
