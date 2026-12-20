@@ -1,1 +1,8 @@
-[]
+[
+    {
+        "title": "GOL-1213: runtime snapshots of agents as Wasm memory images",
+        "outcome": "go",
+        "reason": "A memory image restores TS and Effect agents in the executor with the GOL-1196 checksum and no replay divergence, recovers 5-114x faster than full replay, and replacing the application snapshot is faster at 16 MiB of state (TS 73 vs 117 ms, Effect 101 vs 216 ms; local orb, 3 iterations). Held host resources are carried or declined. Implementation: GOL-2350.",
+        "evidence": "https://linear.app/golem-cloud/issue/GOL-1213"
+    }
+]
